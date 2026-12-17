@@ -2,7 +2,7 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-Turn a first-generation Siri Remote (A1513 / A1962) into a mouse, keyboard and voice input device for macOS.
+Turn a first-generation Siri Remote (A1513 / A1962) into a mouse, keyboard and microphone for macOS.
 
 Apple removed native HID support for the 1st-gen remote in macOS 15 and offers no replacement API. This project bypasses the system driver: it reads the remote's button reports and capacitive touch grid directly, then synthesizes standard mouse and keyboard events.
 
@@ -18,7 +18,7 @@ Protocol decoding and gesture recognition come from [open-appleremote](https://g
 | Play/Pause | Return |
 | TV | Cycle between ChatGPT → WorkBuddy → Claude |
 | Volume + / − | PageUp / PageDown |
-| Microphone button | Hold to talk → local transcription → paste at cursor |
+| Microphone button | Hold: remote mic → virtual microphone (BlackHole 2ch) + holds ⌥ to trigger the focused app's push-to-talk; or local transcription → paste |
 
 Everything is configurable from the menu bar panel, and changes apply immediately.
 
@@ -32,6 +32,7 @@ Nothing about this remote is documented on macOS. Every channel was reverse-engi
 | Touch | Exposed as an `AppleMultitouchDevice`; only readable through the private `MultitouchSupport` framework. Device objects are re-wrapped on every enumeration, and `MTDeviceGetDeviceID` triggers SIGBUS |
 | Output | `CGEvent` for mouse and keyboard. On macOS 26 the volume keys only respond to `osascript` — `NX_SYSDEFINED` events are silently dropped |
 | Wake | Buttons reconnect by themselves over BLE HID; the touch callback does **not**, and must be re-registered manually |
+| Microphone | Lost in the HOGP driver (only a 2-byte `0xFA` bitmask survives) and hidden from CoreBluetooth. Recovered by capturing the HCI log with PacketLogger and reassembling ATT `0x0023` notifications (Opus frames) — see [`mac/README.md`](mac/README.md) |
 
 The full reverse-engineering log (in Chinese, ~700 lines) lives in [`mac/README.md`](mac/README.md).
 
@@ -71,11 +72,34 @@ Command line, without the app:
 .venv/bin/python mac/siriremote.py scan            # check whether the remote is detected
 ```
 
+### Remote microphone (optional, macOS)
+
+To turn the remote's own microphone into a system input device:
+
+1. Install Apple's **Bluetooth Logging for macOS** profile
+   (<https://developer.apple.com/feedback-assistant/profiles-and-logs/> → Bluetooth for macOS; needs an Apple ID sign-in).
+   The official profile removes itself after 3 days — `mac/README.md` shows how to build a non-expiring copy.
+2. Install **PacketLogger.app** (from *Additional Tools for Xcode* → `Hardware/`) into `/Applications`.
+3. Install **BlackHole 2ch** (`brew install --cask blackhole-2ch`) and select it as the sound input.
+4. One-time root daemon so capture survives restarts without a password prompt:
+
+   ```bash
+   sudo bash mac/install_hci_daemon.sh
+   ```
+
+5. Enable it: menu bar panel → 麦克风键 → **遥控器麦克风 → 系统麦克风**, or
+
+   ```bash
+   .venv/bin/python mac/siriremote.py keys --remote-voice --remote-voice-mode mic
+   ```
+
+`remote_voice_mode: "text"` instead runs the decoded audio through faster-whisper and pastes the transcript.
+
 ## Known limitations
 
-- **The remote's own microphone is unreachable.** Two independent tests (wireless and wired, exclusive HID access, 10 seconds of speech) returned only a 2-byte button state and zero audio bytes; connecting over GATT directly exposes only battery and device-information services. Voice input therefore uses the Mac's own microphone.
+- **The remote microphone needs the prerequisites above** (Bluetooth logging profile, PacketLogger, a virtual audio device). Without them voice input falls back to the Mac's own microphone.
 - **The touch layer powers down when the remote sleeps** and sliding will not wake it — press any button first.
-- **The built-in microphone is muted while the lid is closed** (hardware disabled). Voice input needs the lid open, iPhone Continuity, or an external mic.
+- **The built-in microphone is muted while the lid is closed** (hardware disabled). Local transcription needs the lid open, iPhone Continuity, or an external mic.
 - Capacitive area readings are coarse; palm rejection has to be calibrated per user.
 
 ## Layout
@@ -86,6 +110,8 @@ mac/
   live_mac.py          data source: HID buttons + MultitouchSupport frames
   pointer.py           pointer synthesis (absolute accumulation, edge clamp, drift correction)
   voice.py             record → faster-whisper → paste
+  hci_voice.py         remote mic: PacketLogger HCI capture → ATT 0x0023 → Opus → BlackHole / whisper
+  install_hci_daemon.sh  one-time root LaunchDaemon for password-free HCI capture
   config.json          settings (written by the panel)
   panel/               menu bar app (Swift + WKWebView) and local HTTP service
   calibrate.py         direction calibration
