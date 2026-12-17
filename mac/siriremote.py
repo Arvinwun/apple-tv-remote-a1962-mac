@@ -253,19 +253,34 @@ def volume_set(v):
 
 class Keys:
     def __init__(self, mapping, dry_run=False, quiet=False, siri_action="hold-option",
-                 voice_model="base", voice_lang="zh"):
+                 voice_model="base", voice_lang="zh", remote_voice=False):
         self.map, self.dry, self.quiet = mapping, dry_run, quiet
         self.siri_action = siri_action or "off"
         self.voice_model, self.voice_lang = voice_model, voice_lang
+        self.remote_voice = bool(remote_voice)
         self._siri_held = None
         self._voice = None
         self._voice_on = False
+        self._hci_voice = None
         self.vol_mode = "dry"
         self._last_vol = 0.0
         if not dry_run:
             from Quartz import CGEventCreateKeyboardEvent, CGEventPost, kCGHIDEventTap
             self._make, self._post, self._tap = CGEventCreateKeyboardEvent, CGEventPost, kCGHIDEventTap
             self.vol_mode = self._detect_volume_mode()
+        if self.remote_voice and not dry_run:
+            self._start_remote_voice()
+
+    def _start_remote_voice(self):
+        """遥控器麦克风走 HCI 抓包：语音开始/结束由 ATT 0x0023 的通知驱动。"""
+        try:
+            from hci_voice import RemoteVoice
+            voice = self._voice_input()      # 顺便预热 whisper 模型
+            self._hci_voice = RemoteVoice(
+                voice, info=lambda m: print("[voice] " + m, file=sys.stderr, flush=True))
+            self._hci_voice.start()
+        except Exception as e:
+            print("遥控器语音启动失败: %s" % e, file=sys.stderr, flush=True)
 
     def _detect_volume_mode(self):
         """量一下系统定义键能不能真的改音量：试三次，都不动就退到 osascript。
@@ -326,6 +341,9 @@ class Keys:
     def siri_down(self):
         act = self.siri_action
         if act == "off":
+            return
+        if self.remote_voice and act == "voice":
+            # 真的遥控器语音走 HCI 抓包（hci_voice.RemoteVoice），HID 的 siri 位只是伴生事件，忽略
             return
         if act == "voice":
             ok = True
@@ -571,6 +589,8 @@ def apply_config(args):
         args.no_snap = True
     if args.siri_action == "hold-option" and CONFIG.get("siri_action"):
         args.siri_action = CONFIG["siri_action"]
+    if not args.remote_voice and CONFIG.get("remote_voice"):
+        args.remote_voice = True
     if args.tv_apps is None and CONFIG.get("tv_apps"):
         args.tv_apps = ",".join(CONFIG["tv_apps"])
     try:                                    # 触摸方向是模块级常量，面板也能改
@@ -752,7 +772,8 @@ def run(args):
             overrides = dict(overrides or {}, tv="apps:" + args.tv_apps)
         keys = Keys(keymap(overrides), dry_run=args.dry_run, quiet=args.quiet,
                     siri_action=args.siri_action,
-                    voice_model=args.voice_model, voice_lang=args.voice_lang)
+                    voice_model=args.voice_model, voice_lang=args.voice_lang,
+                    remote_voice=args.remote_voice)
         if not args.dry_run:
             print("音量键走了：%s" % ("系统定义键" if keys.vol_mode == "system" else "osascript 兜底"),
                   file=sys.stderr)
@@ -817,6 +838,9 @@ def main():
                     help="麦克风键触发什么：hold-option（默认，按住=按下 Option，松开=抬起，适配长按语音输入）、"
                          "cmd-d（发组合键，适配 ⌘D 式语音输入）、double-option（双击）、"
                          "key:xxx（单键）、off（关闭）")
+    ap.add_argument("--remote-voice", action="store_true",
+                    help="麦克风键直接用遥控器麦克风：HCI 抓包 → Opus 解码 → whisper 转写 → 粘贴"
+                         "（需要 Bluetooth Logging 描述文件和 PacketLogger，启动时会要求一次管理员授权）")
     args = ap.parse_args()
     apply_config(args)
     try:

@@ -6,6 +6,7 @@
   "flip_x": false,
   "flip_y": false,
   "siri_action": "voice",
+  "remote_voice": true,
   "tv_apps": [
     "ChatGPT",
     "WorkBuddy",

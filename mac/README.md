@@ -199,7 +199,8 @@ open mac/run-mouse.command
 
 ## 麦克风键（Siri 键）与听写
 
-**遥控器的麦克风在 macOS 上不能用，已实测定论。**
+**通过 HID / CoreBluetooth 在 macOS 上拿不到遥控器麦克风（已实测定论）——
+但 2026-12-17 用 PacketLogger 抓 HCI 打通了，见下面「### 2026-12-17 更新：打通了」。**
 
 两次独立测试，结论一致：
 
@@ -299,6 +300,49 @@ EXC_CRASH (SIGABRT)
 实测确认：合成修饰键能真正改变系统修饰状态（`CGEventGetFlags` 从 `0x0` → alt 置位 → 清除），
 不是只发了个空事件。
 
+### 2026-12-17 更新：打通了 —— PacketLogger 抓 HCI 拿遥控器麦克风
+
+参考 [Jack-R1/SiriRemoteVoiceControl](https://github.com/Jack-R1/SiriRemoteVoiceControl)（MIT）的思路：
+不走 HID、不连 GATT，**直接抄蓝牙芯片 → 主机的 HCI 日志**，从 ATT handle `0x0023` 的通知里捞 Opus 帧。
+
+**需要两样前置（缺一不可）**：
+
+1. **Apple 官方描述文件「Bluetooth Logging for macOS」**
+   - 来源：<https://developer.apple.com/feedback-assistant/profiles-and-logs/> → Bluetooth for macOS
+     （下载需要登录 Apple ID，链接带 `/services-account/download?path=/OS_X/OS_X_Logs/Bluetooth_macOS.mobileconfig`）
+   - macOS 26 里不能用 `profiles install`（提示 *profiles tool no longer supports installs*），
+     要双击 `.mobileconfig` → 系统设置 → 隐私与安全性 → 已下载描述文件 → 安装。
+   - **3 天后自动过期移除**（`DurationUntilRemoval=259200`），过期后抓包会变成 0 包，重新装一次即可。
+   - 没装它的时候 PacketLogger 就是 `0 total`（哪怕已经给过管理员密码）——**这是最常见的坑**。
+2. **PacketLogger.app**（Xcode 的 Additional Tools for Xcode 里 `Hardware/` 目录），放 `/Applications/`。
+   - 新版是 26.0.0；GUI 每次启动会要一次 `Bluetooth Data Capture` 管理员授权。
+   - CLI 在 `/Applications/PacketLogger.app/Contents/Resources/packetlogger`，**要 root**（`Live traces require root privilege`）。
+
+**数据格式（实测 macOS 26 + PacketLogger 26.0.0，`convert -s -f itpnhdflr`）**：
+
+- 每行一个 HCI ACL 分片，raw 列 31 字节 = 4B ACL 头 + 27B L2CAP 数据；
+  PB flag（`raw[1]>>4 & 3`）：`2`=开始 / `1`=继续；4 片拼成 108B 的 L2CAP 消息（= 4B L2CAP 头 + 104B ATT PDU）；
+- ATT：`1B`（Handle Value Notification）+ `23 00`（handle 0x0023）+ value（101 字节）；
+- value 三种：
+  - `00 10` → 语音开始
+  - `10 00` → 语音结束
+  - 101 字节数据包：`10 10` + 2B + 2B 递增序号 + `[len][0xB8][opus payload…]` + 尾部填充；
+    **`0xB8` 是 Opus TOC 字节，Opus 包 = value[7 : 7+len]**（不是从 0xB8 后面开始，这里踩过坑）；
+- 每帧约 20ms；libopus 以 **16 kHz 单声道** 解码，PCM 直接喂 faster-whisper。
+
+**代码**：`mac/hci_voice.py`（解析 + libopus 解码 + 管理 root 抓包进程），主程序开关：
+
+```bash
+# mac/config.json 里 "remote_voice": true，或命令行：
+.venv/bin/python mac/siriremote.py keys --remote-voice
+```
+
+- 启动主程序时会弹**一次**管理员密码（`osascript … with administrator privileges` 启动
+  `packetlogger convert -s -f itpnhdflr`）；抓包输出写到 FIFO `/tmp/siriremote-hci.fifo`，主程序读；
+  主程序退出 → FIFO reader 关闭 → packetlogger SIGPIPE 退出，下次启动再授权一次。
+- 实测：4.64s 语音，0 帧解码失败，转写 6.61s → 「你好,我一二三四五六七。」并自动粘贴。
+- 遥控器握手/按键走 HID 不动；`remote_voice` 打开且 `siri_action=voice` 时 HID 的 siri 位被忽略（同一动作由 HCI 流驱动）。
+
 ### 重要：从菜单栏启动需要单独授权
 
 **TCC 认的是「负责进程」**。从 Terminal 跑 `siriremote.py` 能用，是因为 Terminal 在辅助功能列表里；
@@ -396,7 +440,12 @@ echo '{"tv": "home"}' > mykeys.json && .venv/bin/python mac/siriremote.py keys -
 
 ## 语音输入：按住说话 → 直接出文字
 
-遥控器自己的麦克风拿不到（见上一节的实测），所以**录的是 Mac 的麦克风，遥控器只当"对讲键"**。
+两种音源都走同一条「本地转写 → 粘贴」管线（`voice.py` 的 faster-whisper + 剪贴板 Cmd+V）：
+
+| 音源 | 开启方式 | 说明 |
+|---|---|---|
+| **遥控器麦克风**（推荐） | `remote_voice: true` / `--remote-voice` | HCI 抓包解码遥控器的 Opus 流，见上一节「2026-12-17 更新」；离开 Mac 也能说 |
+| Mac 自己的麦克风 | `siri_action: "voice"` / `--siri-action voice` | 遥控器只当「对讲键」；合盖时内置麦会停用 |
 
 按住麦克风键 → 说话 → 松开 → 本地转写 → 文字直接粘到光标处。
 不走系统听写的浮窗，终端、Electron 输入框里也能用。
@@ -404,6 +453,7 @@ echo '{"tv": "home"}' > mykeys.json && .venv/bin/python mac/siriremote.py keys -
 ```bash
 # 面板里把「麦克风键」设成「按住说话」，或者命令行：
 .venv/bin/python mac/siriremote.py keys --siri-action voice --voice-model base
+.venv/bin/python mac/siriremote.py keys --remote-voice          # 用遥控器自己的麦
 ```
 
 ### 依赖
