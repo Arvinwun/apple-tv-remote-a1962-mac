@@ -333,15 +333,46 @@ EXC_CRASH (SIGABRT)
 **代码**：`mac/hci_voice.py`（解析 + libopus 解码 + 管理 root 抓包进程），主程序开关：
 
 ```bash
-# mac/config.json 里 "remote_voice": true，或命令行：
-.venv/bin/python mac/siriremote.py keys --remote-voice
+# mac/config.json：
+#   "remote_voice": true            # 打开遥控器麦克风
+#   "remote_voice_mode": "mic"      # mic=系统虚拟麦克风（默认）；text=本地转写粘贴
+.venv/bin/python mac/siriremote.py keys --remote-voice --remote-voice-mode mic
 ```
 
-- 启动主程序时会弹**一次**管理员密码（`osascript … with administrator privileges` 启动
-  `packetlogger convert -s -f itpnhdflr`）；抓包输出写到 FIFO `/tmp/siriremote-hci.fifo`，主程序读；
-  主程序退出 → FIFO reader 关闭 → packetlogger SIGPIPE 退出，下次启动再授权一次。
-- 实测：4.64s 语音，0 帧解码失败，转写 6.61s → 「你好,我一二三四五六七。」并自动粘贴。
-- 遥控器握手/按键走 HID 不动；`remote_voice` 打开且 `siri_action=voice` 时 HID 的 siri 位被忽略（同一动作由 HCI 流驱动）。
+**两种用法（`remote_voice_mode`）**：
+
+- **`mic`（默认）— 遥控器变系统麦克风**：解出的 16k PCM 实时写进 **BlackHole 2ch**（HAL 虚拟声卡；
+  <https://existential.audio/downloads/BlackHole2ch-0.7.1.pkg>，装完 `killall coreaudiod`），系统里多出一个输入设备
+  `BlackHole 2ch`。在「系统设置 → 声音 → 输入」选它（或在 App 里单独选输入），任何 App 都能用遥控器说话。
+  - 实测说话 rms 只有 0.006~0.028、底噪 0.0008 → `BlackHoleSpeaker` 默认 **+12dB 增益**（`SIRI_MIC_GAIN=4` 可调）。
+  - `siri_action=voice` + mic 模式：HID 的 siri 位还会**同步按住 Option**（松开时抬起）——正好触发
+    App 的「语音输入文字（按住 ⌥）」（如 WorkBuddy）：音频走 BlackHole 遥控器麦、触发走 Option。
+  - WorkBuddy 的按住 ⌥ 用的是它自己的云端 ASR（`~/.workbuddy/logs/daemon.log` 的 WorkBuddyASR）；它返回空结果时
+    WorkBuddy 会在输入框下方弹「未能完成这段录音的转写 [重试] ×」——那是 WorkBuddy 自己的提示，不是本程序的窗口。
+- **`text`**：PCM 攒起来交给 faster-whisper 转写 → 剪贴板 + Cmd+V 粘贴（`voice.py`），不发 Option。
+
+**免密码常驻（LaunchDaemon，一次性）**：
+
+```bash
+sudo bash mac/install_hci_daemon.sh
+# → /Library/Application Support/SiriRemoteHCI/{capture.sh,hci.fifo,capture.pid}
+#   /Library/LaunchDaemons/com.arvin.siriremote.hci.plist （RunAtLoad + KeepAlive）
+```
+
+- 之后 root 的 `packetlogger convert -s -f itpnhdflr` 由 launchd 常驻，FIFO 在
+  `/Library/Application Support/SiriRemoteHCI/hci.fifo`，主程序启动**不再弹管理员密码**。
+- 没读者（主程序关着）时 packetlogger 阻塞在 FIFO `open()`，不耗 CPU；读者退出 → SIGPIPE → launchd 重拉。
+- `hci_voice.daemon_installed()` 看到 plist 存在就跳过 osascript 授权。
+- 坑：在 WorkBuddy 沙箱里 `do shell script … with administrator privileges` 会继承被污染的 PATH/BASH_ENV，
+  root 连 `mkdir /Library/…` 都 Permission denied → 要 `/usr/bin/env -i HOME=/var/root PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/bash …`。
+
+**描述文件永不过期**：Apple 官方 mobileconfig 带 `DurationUntilRemoval=259200`（3 天自动移除）。把解出的 payload
+去掉 `DurationUntilRemoval`/`RemovalDate`、换掉 PayloadUUID/Identifier 重新生成一个（`~/Downloads/BluetoothLogging_Persistent.mobileconfig`），
+在系统设置里安装，再把 Apple 原版移除，即可长期生效。
+
+- 实测（mic 模式）：4.64s 语音 0 帧解码失败；BlackHole 输入端录音峰值 0.35，whisper 能识别。
+- 顺手修的 bug：按住麦克风键时按键报告连续来，`_hid_loop` 的「8 秒没触摸帧就重挂」会每个按键触发一次（实测 456 次刷屏）
+  → `_mt_loop` 重挂后重置 `_last_touch_t`，`_hid_loop` 加 4 秒冷却 `_last_rereg_t`。
 
 ### 重要：从菜单栏启动需要单独授权
 

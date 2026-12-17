@@ -297,11 +297,20 @@ const LABEL_OF = Object.fromEntries(CHOICES);
 LABEL_OF["apps"] = "轮换 App";
 
 const SIRI_CHOICES = [
-  ["voice","按住说话 → 出文字"],
+  ["voice-mic","遥控器麦克风 → 系统麦克风"],
+  ["voice-text","遥控器麦克风 → 本地转写"],
+  ["mac-voice","Mac 麦克风 → 本地转写"],
   ["hold-option","按住 Option"], ["cmd-d","按一下 ⌘D"], ["double-option","双击 Option"],
   ["hold-control","按住 Control"], ["hold-fn","按住 Fn"], ["off","不响应"]
 ];
 const SIRI_LABEL = Object.fromEntries(SIRI_CHOICES);
+function siriCurrent(){
+  if (cfg.siri_action === "voice"){
+    if (!cfg.remote_voice) return "mac-voice";
+    return cfg.remote_voice_mode === "text" ? "voice-text" : "voice-mic";
+  }
+  return cfg.siri_action || "hold-option";
+}
 
 let cfg = {}, running = false, busy = false, restarting = false;
 
@@ -373,7 +382,7 @@ function paintKeys(){
     row.classList.toggle("dim", dim);
   }
   // TV 轮换 App 输入框：只有 tv 设成 apps: 时才显示
-  el("siriVal").textContent = SIRI_LABEL[cfg.siri_action] || cfg.siri_action || "按住 Option";
+  el("siriVal").textContent = SIRI_LABEL[siriCurrent()] || siriCurrent();
   updScroll();
 }
 
@@ -573,8 +582,17 @@ document.querySelectorAll(".kval[data-key]").forEach(btn => {
 });
 
 el("siriVal").onclick = () => {
-  openSheet("麦克风键", SIRI_CHOICES, cfg.siri_action || "hold-option", v => {
-    cfg.siri_action = v;
+  openSheet("麦克风键", SIRI_CHOICES, siriCurrent(), v => {
+    if (v === "voice-mic"){
+      cfg.siri_action = "voice"; cfg.remote_voice = true; cfg.remote_voice_mode = "mic";
+    } else if (v === "voice-text"){
+      cfg.siri_action = "voice"; cfg.remote_voice = true; cfg.remote_voice_mode = "text";
+    } else if (v === "mac-voice"){
+      cfg.siri_action = "voice"; cfg.remote_voice = false;
+    } else {
+      cfg.siri_action = v;
+      if (v !== "voice") cfg.remote_voice = false;
+    }
     paintKeys();
     applyConfig();
   });

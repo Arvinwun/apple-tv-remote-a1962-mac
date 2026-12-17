@@ -30,13 +30,41 @@ import sys
 import threading
 import time
 
-FIFO_PATH = os.environ.get("SIRI_HCI_FIFO", "/tmp/siriremote-hci.fifo")
-CAPTURE_SH = "/tmp/siriremote-hci-capture.sh"
-CAPTURE_PID = "/tmp/siriremote-hci.pid"
+_STATE_DIR = "/Library/Application Support/SiriRemoteHCI"
+_CACHE = os.path.expanduser("~/Library/Caches")
+DAEMON_PLIST = "/Library/LaunchDaemons/com.arvin.siriremote.hci.plist"
 PACKETLOGGER = "/Applications/PacketLogger.app/Contents/Resources/packetlogger"
 REMOTE_ATT_HANDLE = 0x0023
 OPUS_RATE = 16000
 MIN_SECONDS = 0.35
+
+
+def daemon_installed():
+    """装了 root LaunchDaemon 后就不需要每次弹管理员授权了。"""
+    return os.path.exists(DAEMON_PLIST)
+
+
+def fifo_path():
+    env = os.environ.get("SIRI_HCI_FIFO")
+    if env:
+        return env
+    if daemon_installed():
+        return os.path.join(_STATE_DIR, "hci.fifo")
+    return os.path.join(_CACHE, "siriremote-hci.fifo")
+
+
+def capture_pid_path():
+    env = os.environ.get("SIRI_HCI_PID")
+    if env:
+        return env
+    if daemon_installed():
+        return os.path.join(_STATE_DIR, "capture.pid")
+    return os.path.join(_CACHE, "siriremote-hci.pid")
+
+
+FIFO_PATH = fifo_path()
+CAPTURE_SH = os.path.join(_CACHE, "siriremote-hci-capture.sh")
+CAPTURE_PID = capture_pid_path()
 
 
 def _info_stderr(msg):
@@ -94,6 +122,82 @@ class OpusDecoder:
 
     def __del__(self):
         self.close()
+
+
+class BlackHoleSpeaker:
+    """把 16k 单声道 PCM 实时写进 BlackHole 2ch → 系统里多出一个麦克风输入源。
+
+    任何 App 选「BlackHole 2ch」当输入，就能用遥控器说话。
+    做法：16k→48k（零阶保持），交织成双声道 float32，写进 OutputStream；
+    回调里缓冲不够就补零（没说话时就是静音，App 的录音不会断）。
+    """
+
+    def __init__(self, device_name="BlackHole 2ch", out_rate=48000, channels=2):
+        import sounddevice as sd
+        idx = None
+        for i, d in enumerate(sd.query_devices()):
+            if device_name.lower() in d["name"].lower() and d["max_output_channels"] >= channels:
+                idx = i
+                break
+        if idx is None:
+            raise RuntimeError("找不到虚拟声卡 %r（需要先安装 BlackHole 2ch）" % device_name)
+        self._sd = sd
+        self.device = idx
+        self.device_name = sd.query_devices(idx)["name"]
+        self.rate = out_rate
+        self.channels = channels
+        self._buf = bytearray()
+        self._lock = threading.Lock()
+        # 遥控器收音偏小（实测说话 rms 0.006~0.028，底噪 0.0008），系统 ASR 的 VAD
+        # 容易判成「没说话」→ 空结果。加 +12dB 增益（可 SIRI_MIC_GAIN 调）。
+        try:
+            self.gain = float(os.environ.get("SIRI_MIC_GAIN", "4"))
+        except ValueError:
+            self.gain = 4.0
+        self._stream = sd.OutputStream(device=idx, samplerate=out_rate, channels=channels,
+                                       dtype="float32", blocksize=int(out_rate * 0.02),
+                                       callback=self._cb)
+        self._stream.start()
+
+    def write_pcm16_16k(self, pcm):
+        import numpy as np
+        a = np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768.0
+        if a.size == 0:
+            return
+        if self.gain != 1.0:
+            a = np.clip(a * self.gain, -1.0, 1.0)
+        a = np.repeat(a, self.rate // OPUS_RATE)          # 16k -> 48k（语音够用）
+        st = np.repeat(a, self.channels)
+        with self._lock:
+            self._buf.extend(st.tobytes())
+            cap = self.rate * self.channels * 4           # 最多缓冲 1 秒，防止堆积滞后
+            excess = len(self._buf) - cap
+            if excess > 0:
+                excess -= excess % (4 * self.channels)    # 按帧对齐裁，别切出半个样本
+                del self._buf[:excess]
+
+    def _cb(self, outdata, frames, time_info, status):
+        need = frames * self.channels
+        take = 0
+        chunk = b""
+        with self._lock:
+            have = len(self._buf) // 4
+            take = min(need, have)
+            take -= take % self.channels
+            if take:
+                chunk = bytes(self._buf[:take * 4])
+                del self._buf[:take * 4]
+        outdata.fill(0)
+        if take:
+            import numpy as np
+            outdata[:take // self.channels] = np.frombuffer(chunk, dtype=np.float32).reshape(-1, self.channels)
+
+    def close(self):
+        try:
+            self._stream.stop()
+            self._stream.close()
+        except Exception:
+            pass
 
 
 class VoiceStreamParser:
@@ -187,12 +291,19 @@ def ensure_fifo(path=FIFO_PATH):
     try:
         st = os.stat(path)
         if stat.S_ISFIFO(st.st_mode):
-            os.chmod(path, 0o666)
+            try:
+                os.chmod(path, 0o666)
+            except OSError:
+                pass          # root daemon 建的，用户没权限改，但 666 本来就够读
             return
     except FileNotFoundError:
         pass
     try:
         os.unlink(path)
+    except OSError:
+        pass
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
     except OSError:
         pass
     os.mkfifo(path, 0o666)
@@ -246,14 +357,22 @@ def launch_capture(info=None):
 
 
 class RemoteVoice(threading.Thread):
-    """读 FIFO → 解析 ATT → 解码 Opus → 交给 VoiceInput 转写。"""
+    """读 FIFO → 解析 ATT → 解码 Opus。
 
-    def __init__(self, voice=None, info=None, fifo=FIFO_PATH, auto_capture=True):
+    mode="mic"  → 边解码边写进 BlackHole 2ch（遥控器变成系统麦克风，不转写）
+    mode="text" → 攒 PCM，语音结束后交给 VoiceInput 转写并粘贴
+    """
+
+    def __init__(self, voice=None, info=None, fifo=FIFO_PATH, auto_capture=True,
+                 mode="text", speaker=None, speaker_name="BlackHole 2ch"):
         super().__init__(daemon=True)
-        self.voice = voice                  # VoiceInput 实例（复用 whisper 与粘贴）
+        self.voice = voice                  # VoiceInput 实例（text 模式用）
         self.info = info or _info_stderr
         self.fifo = fifo
         self.auto_capture = auto_capture
+        self.mode = mode if mode in ("mic", "text") else "text"
+        self.speaker = speaker
+        self.speaker_name = speaker_name
         self._parser = VoiceStreamParser(self._on_start, self._on_opus, self._on_end)
         self._dec = None
         self._pcm = []
@@ -268,10 +387,17 @@ class RemoteVoice(threading.Thread):
             except Exception as e:
                 self.info("opus 解码器不可用: %s" % e)
                 return
+        if self.mode == "mic" and self.speaker is None:
+            try:
+                self.speaker = BlackHoleSpeaker(self.speaker_name)
+                self.info("● 遥控器麦克风开始 → 虚拟输入 %s" % self.speaker.device_name)
+            except Exception as e:
+                self.info("虚拟麦克风不可用: %s" % e)
         self.active = True
         self._pcm = []
         self._fails = 0
-        self.info("● 遥控器语音开始…")
+        if self.mode == "text":
+            self.info("● 遥控器语音开始…")
 
     def _on_opus(self, opus):
         if self._dec is None or not self.active:
@@ -280,12 +406,19 @@ class RemoteVoice(threading.Thread):
         if pcm is None:
             self._fails += 1
             return
-        self._pcm.append(pcm)
+        if self.mode == "mic":
+            if self.speaker is not None:
+                self.speaker.write_pcm16_16k(pcm)
+        else:
+            self._pcm.append(pcm)
 
     def _on_end(self):
         if not self.active:
             return
         self.active = False
+        if self.mode == "mic":
+            self.info("■ 遥控器语音结束（%d 帧解码失败）" % self._fails)
+            return
         pcm = b"".join(self._pcm)
         self._pcm = []
         if not pcm:
@@ -309,7 +442,7 @@ class RemoteVoice(threading.Thread):
     # ---- 主循环 ----
     def run(self):
         ensure_fifo(self.fifo)
-        if self.auto_capture and not capture_alive():
+        if self.auto_capture and not daemon_installed() and not capture_alive():
             self.info("正在启动蓝牙抓包（需要管理员授权一次）…")
             threading.Thread(target=launch_capture, args=(self.info,), daemon=True).start()
         while True:

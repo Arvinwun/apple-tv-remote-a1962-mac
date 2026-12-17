@@ -60,6 +60,7 @@ class LiveMac:
         self._last_key_t = 0.0
         self._dup = 0            # 被去重丢掉的帧数（重挂导致同一设备挂了多次回调时 > 0）
         self._last_frame_key = None
+        self._last_rereg_t = 0.0 # 上次触发重挂的时间（给按键路径的重挂加冷却，别每个按键都重挂）
 
     # ---------------- 按键：hidapi
     def _restart_self(self, why):
@@ -122,7 +123,11 @@ class LiveMac:
                         # 两种触发：① 还没挂上回调；② 挂上了但 8 秒没收到触摸帧
                         # （唤醒时 MT 设备对象会被系统重建，而 HID 不一定断开，
                         #   所以「掉线又回来」这个信号压根不会来——这是关键补丁）
-                        if self._mt_found == 0 or now - self._last_touch_t > 8.0:
+                        # 加 4 秒冷却：按住麦克风键时按键报告会连续来，没摸触摸板的话
+                        # _last_touch_t 一直很旧，没有冷却就会每个按键都重挂一次、刷爆日志。
+                        if ((self._mt_found == 0 or now - self._last_touch_t > 8.0)
+                                and now - self._last_rereg_t > 4.0):
+                            self._last_rereg_t = now
                             self._reregister.set()
                         self.q.put(("buttons", bytes(data[1:2])[0]))
             except Exception as e:
@@ -282,6 +287,7 @@ class LiveMac:
                 self._mt_found = register_all()
                 if self._mt_found:
                     retry_until = 0.0
+                    self._last_touch_t = time.monotonic()   # 重挂后重新计时，别让按键路径马上又触发重挂
                     self.info("触控回调已重挂（%d 个遥控器触摸板，累计丢弃重复帧 %d）"
                               % (self._mt_found, self._dup))
                 else:

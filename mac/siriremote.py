@@ -253,11 +253,13 @@ def volume_set(v):
 
 class Keys:
     def __init__(self, mapping, dry_run=False, quiet=False, siri_action="hold-option",
-                 voice_model="base", voice_lang="zh", remote_voice=False):
+                 voice_model="base", voice_lang="zh", remote_voice=False,
+                 remote_voice_mode="mic"):
         self.map, self.dry, self.quiet = mapping, dry_run, quiet
         self.siri_action = siri_action or "off"
         self.voice_model, self.voice_lang = voice_model, voice_lang
         self.remote_voice = bool(remote_voice)
+        self.remote_voice_mode = (remote_voice_mode or "mic").lower()
         self._siri_held = None
         self._voice = None
         self._voice_on = False
@@ -275,9 +277,12 @@ class Keys:
         """遥控器麦克风走 HCI 抓包：语音开始/结束由 ATT 0x0023 的通知驱动。"""
         try:
             from hci_voice import RemoteVoice
-            voice = self._voice_input()      # 顺便预热 whisper 模型
+            mode = self.remote_voice_mode if self.remote_voice_mode in ("mic", "text") else "mic"
+            voice = self._voice_input() if mode == "text" else None   # 只有转写模式才需要 whisper
             self._hci_voice = RemoteVoice(
-                voice, info=lambda m: print("[voice] " + m, file=sys.stderr, flush=True))
+                voice, mode=mode,
+                info=lambda m: print("[voice %s] %s" % (time.strftime("%H:%M:%S"), m),
+                                     file=sys.stderr, flush=True))
             self._hci_voice.start()
         except Exception as e:
             print("遥控器语音启动失败: %s" % e, file=sys.stderr, flush=True)
@@ -343,8 +348,13 @@ class Keys:
         if act == "off":
             return
         if self.remote_voice and act == "voice":
-            # 真的遥控器语音走 HCI 抓包（hci_voice.RemoteVoice），HID 的 siri 位只是伴生事件，忽略
-            return
+            # mic 模式：音频由遥控器麦克风经 BlackHole 提供（hci_voice），
+            # HID 的 siri 位照常按住 Option —— 同步触发 App 的「按住 ⌥ 语音输入文字」；
+            # text 模式：本地 whisper 转写粘贴，不需要发 Option。
+            if self.remote_voice_mode == "mic":
+                act = "hold-option"
+            else:
+                return
         if act == "voice":
             ok = True
             if not self.dry:
@@ -389,7 +399,8 @@ class Keys:
                     return
             via = act
         if not self.quiet:
-            print(json.dumps({"key": "siri", "via": via, "sent": not self.dry}, ensure_ascii=False), flush=True)
+            print(json.dumps({"key": "siri", "via": via, "sent": not self.dry,
+                              "t": time.strftime("%H:%M:%S")}, ensure_ascii=False), flush=True)
 
     def siri_up(self):
         if self._voice_on:
@@ -591,6 +602,8 @@ def apply_config(args):
         args.siri_action = CONFIG["siri_action"]
     if not args.remote_voice and CONFIG.get("remote_voice"):
         args.remote_voice = True
+    if args.remote_voice_mode is None:
+        args.remote_voice_mode = (CONFIG.get("remote_voice_mode") or "mic").lower()
     if args.tv_apps is None and CONFIG.get("tv_apps"):
         args.tv_apps = ",".join(CONFIG["tv_apps"])
     try:                                    # 触摸方向是模块级常量，面板也能改
@@ -773,7 +786,8 @@ def run(args):
         keys = Keys(keymap(overrides), dry_run=args.dry_run, quiet=args.quiet,
                     siri_action=args.siri_action,
                     voice_model=args.voice_model, voice_lang=args.voice_lang,
-                    remote_voice=args.remote_voice)
+                    remote_voice=args.remote_voice,
+                    remote_voice_mode=args.remote_voice_mode)
         if not args.dry_run:
             print("音量键走了：%s" % ("系统定义键" if keys.vol_mode == "system" else "osascript 兜底"),
                   file=sys.stderr)
@@ -839,8 +853,11 @@ def main():
                          "cmd-d（发组合键，适配 ⌘D 式语音输入）、double-option（双击）、"
                          "key:xxx（单键）、off（关闭）")
     ap.add_argument("--remote-voice", action="store_true",
-                    help="麦克风键直接用遥控器麦克风：HCI 抓包 → Opus 解码 → whisper 转写 → 粘贴"
-                         "（需要 Bluetooth Logging 描述文件和 PacketLogger，启动时会要求一次管理员授权）")
+                    help="麦克风键直接用遥控器麦克风：HCI 抓包 → Opus 解码"
+                         "（需要 Bluetooth Logging 描述文件；装了 root LaunchDaemon 后免密码）")
+    ap.add_argument("--remote-voice-mode", choices=["mic", "text"], default=None,
+                    help="mic=遥控器变成虚拟麦克风（写入 BlackHole 2ch，系统/App 可选作输入）；"
+                         "text=转写并粘贴（whisper）")
     args = ap.parse_args()
     apply_config(args)
     try:
