@@ -44,13 +44,6 @@
   .body::-webkit-scrollbar{width:0; height:0}
   .page{display:none}
   .page.on{display:block}
-  /* ---------- 触摸预览 ---------- */
-  .pad{
-    position:relative; width:272px; height:272px; margin:2px auto 0; border-radius:16px; overflow:hidden;
-    background:linear-gradient(180deg,#fbfbfc,#f0f1f4); border:1px solid var(--line);
-  }
-  .pad canvas{position:absolute; inset:0; width:100%; height:100%}
-  .pad .hint{position:absolute; left:0; right:0; bottom:9px; text-align:center; font-size:11px; color:var(--muted)}
   .chips{display:flex; gap:6px; justify-content:center; margin-top:10px; flex-wrap:wrap}
   .chip{font-size:11px; color:var(--muted); background:#f7f8fa; border:1px solid var(--line); border-radius:7px; padding:3px 8px}
   /* ---------- 卡片 ---------- */
@@ -175,29 +168,15 @@
   </div>
 
   <div class="tabs">
-    <div class="tab on" data-tab="touch">触摸</div>
-    <div class="tab" data-tab="mode">模式</div>
+    <div class="tab on" data-tab="mode">模式</div>
     <div class="tab" data-tab="keys">键位</div>
   </div>
 
   <div class="bodywrap" id="bodywrap">
     <div class="body" id="body">
 
-      <!-- ========== 触摸 ========== -->
-      <div class="page on" data-page="touch">
-        <div class="pad">
-          <canvas id="pad"></canvas>
-          <div class="hint" id="hint">滑动试试</div>
-        </div>
-        <div class="chips">
-          <span class="chip" id="chipSize">面积 —</span>
-          <span class="chip" id="chipCols">集合 —</span>
-          <span class="chip" id="chipPid">主程序 —</span>
-        </div>
-      </div>
-
       <!-- ========== 模式 ========== -->
-      <div class="page" data-page="mode">
+      <div class="page on" data-page="mode">
         <div class="card">
           <div class="row">
             <div><div class="lab">鼠标模式</div><div class="sub">滑动移动指针，不按方向键</div></div>
@@ -227,6 +206,10 @@
               <span class="calHint" id="calHint">按平时的姿势滑几秒，自动定阈值</span>
             </div>
           </div>
+        </div>
+        <div class="chips">
+          <span class="chip" id="chipCols">集合 —</span>
+          <span class="chip" id="chipPid">主程序 —</span>
         </div>
         <div class="tip">改动即时保存。主程序在运行时会自动重启一次让新配置生效。</div>
       </div>
@@ -623,64 +606,10 @@ document.querySelectorAll(".tab").forEach(t => {
     document.querySelectorAll(".tab").forEach(x => x.classList.toggle("on", x === t));
     const name = t.dataset.tab;
     document.querySelectorAll(".page").forEach(p => p.classList.toggle("on", p.dataset.page === name));
-    if (name === "touch") sizeCanvas();
     el("body").scrollTop = 0;
     setTimeout(updScroll, 20);
   };
 });
-
-/* ---------------- 触摸预览 ---------------- */
-const cvs = el("pad"), ctx = cvs.getContext("2d");
-let trail = [];
-
-function sizeCanvas(){
-  const r = cvs.getBoundingClientRect();
-  if (!r.width) return;
-  const dpr = window.devicePixelRatio || 1;
-  cvs.width = Math.round(r.width * dpr);
-  cvs.height = Math.round(r.height * dpr);
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  draw();
-}
-
-function draw(){
-  const r = cvs.getBoundingClientRect();
-  if (!r.width || !r.height) return;
-  ctx.clearRect(0, 0, r.width, r.height);
-  if (!trail.length) return;
-  // 存的是归一化坐标，所以窗口尺寸变化后依然对得上
-  const pts = trail.map(p => ({x: p.nx * r.width, y: p.ny * r.height, down: p.down}));
-  ctx.lineWidth = 2; ctx.lineCap = "round";
-  for (let i = 1; i < pts.length; i++){
-    const a = pts[i - 1], b = pts[i];
-    ctx.strokeStyle = "rgba(255,106,0," + (0.04 + 0.34 * (i / pts.length)) + ")";
-    ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
-  }
-  const p = pts[pts.length - 1];
-  if (p.down){
-    ctx.beginPath(); ctx.fillStyle = "rgba(255,106,0,.16)";
-    ctx.arc(p.x, p.y, 20, 0, Math.PI * 2); ctx.fill();
-    ctx.beginPath(); ctx.fillStyle = "#ff6a00";
-    ctx.arc(p.x, p.y, 7, 0, Math.PI * 2); ctx.fill();
-  }
-}
-
-if (window.EventSource){
-  new EventSource("/events").onmessage = ev => {
-    try{
-      const e = JSON.parse(ev.data);
-      const nx = (e.x + SPAN / 2) / SPAN;
-      const ny = 1 - (e.y + SPAN / 2) / SPAN;
-      trail.push({nx, ny, down: !!e.down});
-      if (trail.length > 60) trail.shift();
-      el("hint").textContent = e.down
-        ? "x " + Math.round(e.x) + "   y " + Math.round(e.y)
-        : "滑动试试";
-      el("chipSize").textContent = "面积 " + (e.size != null ? e.size.toFixed(4) : "—");
-      draw();
-    }catch(err){}
-  };
-}
 
 /* ---------------- 启停 ---------------- */
 el("runBtn").onclick = async () => {
@@ -708,10 +637,10 @@ async function fetchJSON(url, opts, ms){
   }
 }
 
-window.addEventListener("resize", () => { sizeCanvas(); updScroll(); });
+window.addEventListener("resize", updScroll);
 el("body").addEventListener("scroll", updScroll);
 
-load().then(() => { sizeCanvas(); updScroll(); });
+load().then(() => { updScroll(); });
 status(); setInterval(status, 3000);
 </script>
 </body>
