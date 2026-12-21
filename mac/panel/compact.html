@@ -565,8 +565,8 @@ el("siriVal").onclick = () => {
       cfg.siri_action = "voice"; cfg.remote_voice = true;
       delete cfg.remote_voice_mode;
     } else {
+      // 遥控器麦克风（remote_voice）和这个键的触发方式独立：换键位/选项不要关掉虚拟麦克风
       cfg.siri_action = v;
-      if (v !== "voice") cfg.remote_voice = false;
     }
     paintKeys();
     applyConfig();

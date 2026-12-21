@@ -27,6 +27,5 @@
   },
   "palm_guard": true,
   "palm_size": 2.8,
-  "voice_model": "base",
   "debug": false
 }

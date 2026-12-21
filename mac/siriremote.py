@@ -329,8 +329,9 @@ class Keys:
         if act == "off":
             return
         if act == "voice":
-            # 遥控器麦克风（虚拟麦）由 hci_voice 负责：不走 HID、不做转写、也不额外发 Option。
-            return
+            # 音频由遥控器麦克风经 BlackHole 提供（hci_voice），
+            # HID 的 siri 位照常按住 Option —— 同步触发 App 的「按住 ⌥ 语音输入文字」（识别的是遥控器麦的声音）
+            act = "hold-option"
         if act.startswith("hold-"):
             mod = act[5:]
             if mod not in MODIFIERS:
