@@ -18,7 +18,7 @@ Protocol decoding and gesture recognition come from [open-appleremote](https://g
 | Play/Pause | Return |
 | TV | Cycle between ChatGPT → WorkBuddy → Claude |
 | Volume + / − | PageUp / PageDown |
-| Microphone button | Hold: remote mic → virtual microphone (BlackHole 2ch) + holds ⌥ to trigger the focused app's push-to-talk; or local transcription → paste |
+| Microphone button | Hold: remote mic → virtual microphone (BlackHole 2ch) |
 
 Everything is configurable from the menu bar panel, and changes apply immediately.
 
@@ -90,10 +90,10 @@ To turn the remote's own microphone into a system input device:
 5. Enable it: menu bar panel → 麦克风键 → **遥控器麦克风 → 系统麦克风**, or
 
    ```bash
-   .venv/bin/python mac/siriremote.py keys --remote-voice --remote-voice-mode mic
+   .venv/bin/python mac/siriremote.py keys --remote-voice
    ```
 
-`remote_voice_mode: "text"` instead runs the decoded audio through faster-whisper and pastes the transcript.
+The mic button only streams audio into the virtual microphone — no transcription and no synthesized keystroke.
 
 ## Known limitations
 
@@ -109,8 +109,7 @@ mac/
   siriremote.py        main program (scan / watch / keys)
   live_mac.py          data source: HID buttons + MultitouchSupport frames
   pointer.py           pointer synthesis (absolute accumulation, edge clamp, drift correction)
-  voice.py             record → faster-whisper → paste
-  hci_voice.py         remote mic: PacketLogger HCI capture → ATT 0x0023 → Opus → BlackHole / whisper
+  hci_voice.py         remote mic: PacketLogger HCI capture → ATT 0x0023 → Opus → BlackHole 2ch
   install_hci_daemon.sh  one-time root LaunchDaemon for password-free HCI capture
   config.json          settings (written by the panel)
   panel/               menu bar app (Swift + WKWebView) and local HTTP service

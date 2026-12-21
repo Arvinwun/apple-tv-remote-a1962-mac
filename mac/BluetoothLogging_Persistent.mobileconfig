@@ -1,0 +1,107 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>ConsentText</key>
+	<dict>
+		<key>default</key>
+		<string>本描述文件开启蓝牙子系统调试日志与 HCI trace（内容取自 Apple 官方 Bluetooth Logging for macOS），供本机 PacketLogger 抓包分析使用。不含任何证书或远程管理配置。</string>
+	</dict>
+	<key>PayloadContent</key>
+	<array>
+		<dict>
+			<key>PayloadIdentifier</key>
+			<string>com.arvin.siriremote.bluetooth.1</string>
+			<key>PayloadType</key>
+			<string>com.apple.system.logging</string>
+			<key>PayloadUUID</key>
+			<string>79953C1F-01B4-4F4C-A7D6-04AEC2624D0F</string>
+			<key>PayloadVersion</key>
+			<integer>1</integer>
+			<key>Subsystems</key>
+			<dict>
+				<key>com.apple.bluetooth</key>
+				<dict>
+					<key>DEFAULT-OPTIONS</key>
+					<dict>
+						<key>Enable-Private-Data</key>
+						<true/>
+						<key>Level</key>
+						<dict>
+							<key>Enable</key>
+							<string>Debug</string>
+							<key>Persist</key>
+							<string>Debug</string>
+						</dict>
+					</dict>
+				</dict>
+			</dict>
+			<key>System</key>
+			<dict>
+				<key>Enable-Logging</key>
+				<true/>
+			</dict>
+		</dict>
+		<dict>
+			<key>BluetoothCustomerLogging</key>
+			<dict>
+				<key>PrivateDataLogging</key>
+				<true/>
+			</dict>
+			<key>FWStreamLogging</key>
+			<dict>
+				<key>FWCoreDumpEnable</key>
+				<true/>
+				<key>FWStreamLoggingEnable</key>
+				<true/>
+			</dict>
+			<key>HCI</key>
+			<dict>
+				<key>lmpRouting</key>
+				<true/>
+			</dict>
+			<key>HCITraces</key>
+			<dict>
+				<key>StackDebugEnabled</key>
+				<true/>
+			</dict>
+			<key>PayloadIdentifier</key>
+			<string>com.arvin.siriremote.bluetooth.2</string>
+			<key>PayloadType</key>
+			<string>com.apple.MobileBluetooth.debug</string>
+			<key>PayloadUUID</key>
+			<string>9597BF95-8F4C-4AB4-BD22-F46B8D4BC57F</string>
+			<key>PayloadVersion</key>
+			<integer>1</integer>
+		</dict>
+		<dict>
+			<key>FWLoggingEnabled</key>
+			<true/>
+			<key>PayloadIdentifier</key>
+			<string>com.arvin.siriremote.bluetooth.3</string>
+			<key>PayloadType</key>
+			<string>com.apple.corecapture.configure.bt</string>
+			<key>PayloadUUID</key>
+			<string>DFAA54FF-157B-478F-9F7C-8A5DE0CBC3C3</string>
+			<key>PayloadVersion</key>
+			<integer>1</integer>
+		</dict>
+	</array>
+	<key>PayloadDescription</key>
+	<string>与 Apple 官方 Bluetooth Logging for macOS 相同的 payload，移除了 3 天过期限制，供 SiriRemote 遥控器语音抓包使用。</string>
+	<key>PayloadDisplayName</key>
+	<string>Bluetooth Logging for macOS (SiriRemote 常驻版)</string>
+	<key>PayloadIdentifier</key>
+	<string>com.arvin.siriremote.bluetoothlogging</string>
+	<key>PayloadOrganization</key>
+	<string>SiriRemote (local)</string>
+	<key>PayloadScope</key>
+	<string>system</string>
+	<key>PayloadType</key>
+	<string>Configuration</string>
+	<key>PayloadUUID</key>
+	<string>9E8A3080-F907-43E0-9917-C9F170930DA3</string>
+	<key>PayloadVersion</key>
+	<integer>1</integer>
+</dict>
+</plist>

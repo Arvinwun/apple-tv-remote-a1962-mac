@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""遥控器麦克风 → 本地转写 → 粘贴（HCI 抓包路线）。
+"""遥控器麦克风 → BlackHole 2ch 虚拟麦克风（HCI 抓包路线）。
 
 为什么走 HCI：macOS 的 HOGP 驱动把遥控器的 0xFA 报告压缩成 2 字节，语音负载
 读不到；CoreBluetooth 又被系统过滤掉 HID 服务。所以这里直接抄蓝牙控制器 →
@@ -20,7 +20,7 @@ Opus 帧捞出来。思路来自 Jack-R1/SiriRemoteVoiceControl (MIT)。
     * 00 10  → 语音开始
     * 10 00  → 语音结束
     * 101B  → 6B 前缀 + [len][0xB8][opus len 字节] + 尾部填充；0xB8 是 Opus TOC
-- 一帧约 20ms；libopus 以 16 kHz 单声道解出来的 PCM 正好喂给 whisper。
+- 一帧约 20ms；libopus 以 16 kHz 单声道解出 PCM，实时写进 BlackHole 2ch（系统里就多了一个麦克风输入）。
 """
 import ctypes
 import os
@@ -36,7 +36,6 @@ DAEMON_PLIST = "/Library/LaunchDaemons/com.arvin.siriremote.hci.plist"
 PACKETLOGGER = "/Applications/PacketLogger.app/Contents/Resources/packetlogger"
 REMOTE_ATT_HANDLE = 0x0023
 OPUS_RATE = 16000
-MIN_SECONDS = 0.35
 
 
 def daemon_installed():
@@ -357,25 +356,18 @@ def launch_capture(info=None):
 
 
 class RemoteVoice(threading.Thread):
-    """读 FIFO → 解析 ATT → 解码 Opus。
+    """读 FIFO → 解析 ATT → 解码 Opus → 实时写入 BlackHole 2ch 虚拟麦克风（不做转写）。"""
 
-    mode="mic"  → 边解码边写进 BlackHole 2ch（遥控器变成系统麦克风，不转写）
-    mode="text" → 攒 PCM，语音结束后交给 VoiceInput 转写并粘贴
-    """
-
-    def __init__(self, voice=None, info=None, fifo=FIFO_PATH, auto_capture=True,
-                 mode="text", speaker=None, speaker_name="BlackHole 2ch"):
+    def __init__(self, info=None, fifo=FIFO_PATH, auto_capture=True,
+                 speaker=None, speaker_name="BlackHole 2ch"):
         super().__init__(daemon=True)
-        self.voice = voice                  # VoiceInput 实例（text 模式用）
         self.info = info or _info_stderr
         self.fifo = fifo
         self.auto_capture = auto_capture
-        self.mode = mode if mode in ("mic", "text") else "text"
         self.speaker = speaker
         self.speaker_name = speaker_name
         self._parser = VoiceStreamParser(self._on_start, self._on_opus, self._on_end)
         self._dec = None
-        self._pcm = []
         self._fails = 0
         self.active = False
 
@@ -387,17 +379,14 @@ class RemoteVoice(threading.Thread):
             except Exception as e:
                 self.info("opus 解码器不可用: %s" % e)
                 return
-        if self.mode == "mic" and self.speaker is None:
+        if self.speaker is None:
             try:
                 self.speaker = BlackHoleSpeaker(self.speaker_name)
                 self.info("● 遥控器麦克风开始 → 虚拟输入 %s" % self.speaker.device_name)
             except Exception as e:
                 self.info("虚拟麦克风不可用: %s" % e)
         self.active = True
-        self._pcm = []
         self._fails = 0
-        if self.mode == "text":
-            self.info("● 遥控器语音开始…")
 
     def _on_opus(self, opus):
         if self._dec is None or not self.active:
@@ -406,38 +395,14 @@ class RemoteVoice(threading.Thread):
         if pcm is None:
             self._fails += 1
             return
-        if self.mode == "mic":
-            if self.speaker is not None:
-                self.speaker.write_pcm16_16k(pcm)
-        else:
-            self._pcm.append(pcm)
+        if self.speaker is not None:
+            self.speaker.write_pcm16_16k(pcm)
 
     def _on_end(self):
         if not self.active:
             return
         self.active = False
-        if self.mode == "mic":
-            self.info("■ 遥控器语音结束（%d 帧解码失败）" % self._fails)
-            return
-        pcm = b"".join(self._pcm)
-        self._pcm = []
-        if not pcm:
-            self.info("没有音频数据（解码失败 %d）" % self._fails)
-            return
-        import numpy as np
-        audio = np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768.0
-        secs = len(audio) / OPUS_RATE
-        if secs < MIN_SECONDS:
-            self.info("语音太短（%.2fs），忽略" % secs)
-            return
-        peak = float(np.abs(audio).max())
-        if peak < 1e-5:
-            self.info("语音是静音的（%.1fs），忽略" % secs)
-            return
-        self.info("收到 %.2fs 语音（解码失败 %d 帧）→ 转写" % (secs, self._fails))
-        if self.voice is None:
-            return
-        threading.Thread(target=self.voice._transcribe, args=(audio,), daemon=True).start()
+        self.info("■ 遥控器语音结束（%d 帧解码失败）" % self._fails)
 
     # ---- 主循环 ----
     def run(self):

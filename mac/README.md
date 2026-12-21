@@ -333,23 +333,17 @@ EXC_CRASH (SIGABRT)
 **代码**：`mac/hci_voice.py`（解析 + libopus 解码 + 管理 root 抓包进程），主程序开关：
 
 ```bash
-# mac/config.json：
-#   "remote_voice": true            # 打开遥控器麦克风
-#   "remote_voice_mode": "mic"      # mic=系统虚拟麦克风（默认）；text=本地转写粘贴
-.venv/bin/python mac/siriremote.py keys --remote-voice --remote-voice-mode mic
+# mac/config.json： "remote_voice": true   # 打开遥控器麦克风
+.venv/bin/python mac/siriremote.py keys --remote-voice
 ```
 
-**两种用法（`remote_voice_mode`）**：
+**用法 — 遥控器变系统麦克风**：解出的 16k PCM 实时写进 **BlackHole 2ch**（HAL 虚拟声卡；
+<https://existential.audio/downloads/BlackHole2ch-0.7.1.pkg>，装完 `killall coreaudiod`），系统里多出一个输入设备
+`BlackHole 2ch`。在「系统设置 → 声音 → 输入」选它（或在 App 里单独选输入），任何 App 都能用遥控器说话。
 
-- **`mic`（默认）— 遥控器变系统麦克风**：解出的 16k PCM 实时写进 **BlackHole 2ch**（HAL 虚拟声卡；
-  <https://existential.audio/downloads/BlackHole2ch-0.7.1.pkg>，装完 `killall coreaudiod`），系统里多出一个输入设备
-  `BlackHole 2ch`。在「系统设置 → 声音 → 输入」选它（或在 App 里单独选输入），任何 App 都能用遥控器说话。
-  - 实测说话 rms 只有 0.006~0.028、底噪 0.0008 → `BlackHoleSpeaker` 默认 **+12dB 增益**（`SIRI_MIC_GAIN=4` 可调）。
-  - `siri_action=voice` + mic 模式：HID 的 siri 位还会**同步按住 Option**（松开时抬起）——正好触发
-    App 的「语音输入文字（按住 ⌥）」（如 WorkBuddy）：音频走 BlackHole 遥控器麦、触发走 Option。
-  - WorkBuddy 的按住 ⌥ 用的是它自己的云端 ASR（`~/.workbuddy/logs/daemon.log` 的 WorkBuddyASR）；它返回空结果时
-    WorkBuddy 会在输入框下方弹「未能完成这段录音的转写 [重试] ×」——那是 WorkBuddy 自己的提示，不是本程序的窗口。
-- **`text`**：PCM 攒起来交给 faster-whisper 转写 → 剪贴板 + Cmd+V 粘贴（`voice.py`），不发 Option。
+- 实测说话 rms 只有 0.006~0.028、底噪 0.0008 → `BlackHoleSpeaker` 默认 **+12dB 增益**（`SIRI_MIC_GAIN=4` 可调）。
+- 按住麦克风键只把声音送进虚拟麦：**不转写、不合成任何按键**（HID 的 siri 位忽略）。
+- 2026-12-21 起移除了本地 whisper 转写、Mac 麦录音和「同步按住 Option 触发 App 语音输入」，`voice.py` 已删除。
 
 **免密码常驻（LaunchDaemon，一次性）**：
 
@@ -469,75 +463,11 @@ echo '{"tv": "home"}' > mykeys.json && .venv/bin/python mac/siriremote.py keys -
 - **`NSWorkspace.frontmostApplication()` 在本进程里会给出过期值**：`open -a` 明明切成功了，它还报旧 App。
   判断前台的正确姿势是 `lsappinfo front` → `lsappinfo info -only name <ASN>`。
 
-## 语音输入：按住说话 → 直接出文字
+## 语音输入（已移除，2026-12-21）
 
-两种音源都走同一条「本地转写 → 粘贴」管线（`voice.py` 的 faster-whisper + 剪贴板 Cmd+V）：
-
-| 音源 | 开启方式 | 说明 |
-|---|---|---|
-| **遥控器麦克风**（推荐） | `remote_voice: true` / `--remote-voice` | HCI 抓包解码遥控器的 Opus 流，见上一节「2026-12-17 更新」；离开 Mac 也能说 |
-| Mac 自己的麦克风 | `siri_action: "voice"` / `--siri-action voice` | 遥控器只当「对讲键」；合盖时内置麦会停用 |
-
-按住麦克风键 → 说话 → 松开 → 本地转写 → 文字直接粘到光标处。
-不走系统听写的浮窗，终端、Electron 输入框里也能用。
-
-```bash
-# 面板里把「麦克风键」设成「按住说话」，或者命令行：
-.venv/bin/python mac/siriremote.py keys --siri-action voice --voice-model base
-.venv/bin/python mac/siriremote.py keys --remote-voice          # 用遥控器自己的麦
-```
-
-### 依赖
-
-```bash
-.venv/bin/python -m pip install sounddevice numpy faster-whisper pyobjc-framework-AVFoundation
-```
-
-首次运行会从 HuggingFace 下载模型（base 约 140MB），之后走本地缓存。
-
-### 模型怎么选（M3 / CPU int8 实测，5.22s 中文音频）
-
-| 模型 | 转写耗时 | 实时率 | 结果 |
-|---|---|---|---|
-| tiny | 0.90s | 5.8x | 把"充电器"听成"**冲**电器" |
-| **base** | **1.60s** | **3.3x** | 完全正确 ← 默认 |
-| small | 4.52s | 1.2x | 完全正确，但等太久 |
-
-`base` 是甜点：说 3 秒等 1 秒。`--voice-model tiny` 更快但同音字容易错；`small` 准确但 5 秒音频要等 4.5 秒。
-
-**别设 `cpu_threads`**：实测 8 线程反而比默认慢一倍（10.3s vs 4.4s），超线程竞争。
-
-### 实现要点
-
-- **模型常驻**：加载一次（约 1 秒），`preload()` 在启动时后台预热，第一次按就来得及。
-- **转写在后台线程**：绝不阻塞遥控器事件循环，否则按住说话时滑动会卡。
-- **粘贴走剪贴板 + Cmd+V**：`CGEventKeyboardSetUnicodeString` 在部分 Electron 输入框里不生效。
-- **录音失败自动降级**：麦克风打不开时这一次退回「按住 Option」，不会让键变成死键。
-
-### 锁屏时麦克风是静音的（排查时踩过）
-
-诊断时一直录到 **-91 dB**（数字静音），换了三条 API 都一样：
-ffmpeg（avfoundation）、PortAudio（sounddevice）、AVFoundation（AVAudioRecorder）。
-而 `AVCaptureDevice.authorizationStatusForMediaType_` 返回 **3（已授权）**，麦克风音量 94，设备也在。
-
-最后查出来是 **`CGSSessionScreenIsLocked = True`** —— 屏幕锁着。macOS 在锁屏状态会掐掉麦克风采集，
-截图也会是全黑。**排查音频问题时先确认屏幕没锁**：
-
-```bash
-.venv/bin/python -c "
-from Quartz import CGSessionCopyCurrentDictionary
-print(CGSessionCopyCurrentDictionary().get('CGSSessionScreenIsLocked'))"
-```
-
-另外 ffmpeg 的设备索引要看清：`ffmpeg -f avfoundation -list_devices true -i ""` 里
-`[0]` 可能是 **ZoomAudioDevice** 这种虚拟声卡（录出来永远静音），MacBook 麦克风往往是 `[1]`。
-
-### 试过但放弃的路
-
-- **mlx-whisper**（Apple Silicon Metal 加速）：`pip install mlx-whisper` 依赖解析卡了 17 分钟没动，放弃。
-  （`mlx` 本身装上了，0.32.4）
-- **whisper.cpp**（`brew install whisper-cpp`）：8 分钟没装完，放弃。理论上 Metal 更快，
-  但 base 的 3.3x 已经够用，不值得再折腾。
+早期的「按住说话 → 本地转写 → 粘贴」已移除：`voice.py`、faster-whisper、`--siri-action voice` 的 Mac 麦录音都删了。
+现在遥控器麦克风只作为**虚拟麦克风**（BlackHole 2ch）工作，由目标 App 自己决定怎么用（会议、微信语音、听写等）；
+想要「按住 ⌥ 语音输入」时，把面板里麦克风键设回 `按住 Option` 即可。
 
 ## 控制面板（全部塞进菜单栏弹窗）
 

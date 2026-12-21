@@ -20,7 +20,7 @@ macOS 从 15 起移除了对初代遥控器的原生 HID 支持，官方没有�
 | 播放/暂停 | Return |
 | TV | 在 ChatGPT → WorkBuddy → Claude 之间轮换 |
 | 音量 + / − | PageUp / PageDown |
-| 麦克风键 | 按住：遥控器麦克风 → 虚拟麦克风（BlackHole 2ch），同时按住 ⌥ 触发当前 App 的按住说话；或本地转写 → 粘贴 |
+| 麦克风键 | 按住：遥控器麦克风 → 虚拟麦克风（BlackHole 2ch） |
 
 全部可在菜单栏面板里改，改动即时生效。
 
@@ -91,16 +91,15 @@ open SiriRemote.app
 5. 开启：菜单栏面板 → 麦克风键 → **遥控器麦克风 → 系统麦克风**，或
 
    ```bash
-   .venv/bin/python mac/siriremote.py keys --remote-voice --remote-voice-mode mic
+   .venv/bin/python mac/siriremote.py keys --remote-voice
    ```
 
-`remote_voice_mode: "text"` 则把解出的音频交给 faster-whisper 转写并粘贴。
+按住麦克风键只是把声音送进虚拟麦克风，不做转写，也不会额外合成按键。
 
 ## 已知限制
 
 - **遥控器麦克风需要上面这些前置**（蓝牙日志描述文件、PacketLogger、虚拟声卡）。没装的话语音输入会退回 Mac 自己的麦克风。
 - **遥控器休眠后触摸层断电**，滑动唤不醒它，必须先按一下按钮。
-- **合盖使用内置麦克风是静音的**（硬件停用），本地转写需要开盖、iPhone 连续互通或外接麦。
 - 面积类传感器只有粗略分级，手掌误触过滤需要按个人手感标定。
 
 ## 目录
@@ -110,8 +109,7 @@ mac/
   siriremote.py        主程序（scan / watch / keys）
   live_mac.py          数据源：HID 按键 + MultitouchSupport 触摸
   pointer.py           指针合成（绝对坐标累加、边界钳制、按压防飘）
-  voice.py             录音 → faster-whisper 转写 → 粘贴
-  hci_voice.py         遥控器麦克风：PacketLogger 抓 HCI → ATT 0x0023 → Opus → BlackHole / whisper
+  hci_voice.py         遥控器麦克风：PacketLogger 抓 HCI → ATT 0x0023 → Opus → BlackHole 2ch
   install_hci_daemon.sh  一次性安装 root LaunchDaemon（免密码抓包）
   config.json          配置（面板写入）
   panel/               菜单栏 App（Swift + WKWebView）与本地 HTTP 服务

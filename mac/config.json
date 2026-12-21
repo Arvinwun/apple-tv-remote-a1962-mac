@@ -7,7 +7,6 @@
   "flip_y": false,
   "siri_action": "voice",
   "remote_voice": true,
-  "remote_voice_mode": "mic",
   "tv_apps": [
     "ChatGPT",
     "WorkBuddy",

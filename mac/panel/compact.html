@@ -281,17 +281,12 @@ LABEL_OF["apps"] = "轮换 App";
 
 const SIRI_CHOICES = [
   ["voice-mic","遥控器麦克风 → 系统麦克风"],
-  ["voice-text","遥控器麦克风 → 本地转写"],
-  ["mac-voice","Mac 麦克风 → 本地转写"],
   ["hold-option","按住 Option"], ["cmd-d","按一下 ⌘D"], ["double-option","双击 Option"],
   ["hold-control","按住 Control"], ["hold-fn","按住 Fn"], ["off","不响应"]
 ];
 const SIRI_LABEL = Object.fromEntries(SIRI_CHOICES);
 function siriCurrent(){
-  if (cfg.siri_action === "voice"){
-    if (!cfg.remote_voice) return "mac-voice";
-    return cfg.remote_voice_mode === "text" ? "voice-text" : "voice-mic";
-  }
+  if (cfg.siri_action === "voice") return "voice-mic";
   return cfg.siri_action || "hold-option";
 }
 
@@ -567,11 +562,8 @@ document.querySelectorAll(".kval[data-key]").forEach(btn => {
 el("siriVal").onclick = () => {
   openSheet("麦克风键", SIRI_CHOICES, siriCurrent(), v => {
     if (v === "voice-mic"){
-      cfg.siri_action = "voice"; cfg.remote_voice = true; cfg.remote_voice_mode = "mic";
-    } else if (v === "voice-text"){
-      cfg.siri_action = "voice"; cfg.remote_voice = true; cfg.remote_voice_mode = "text";
-    } else if (v === "mac-voice"){
-      cfg.siri_action = "voice"; cfg.remote_voice = false;
+      cfg.siri_action = "voice"; cfg.remote_voice = true;
+      delete cfg.remote_voice_mode;
     } else {
       cfg.siri_action = v;
       if (v !== "voice") cfg.remote_voice = false;
