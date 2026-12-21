@@ -5,7 +5,7 @@
   "snap": false,
   "flip_x": false,
   "flip_y": false,
-  "siri_action": "voice",
+  "siri_action": "hold-combo:option-space",
   "remote_voice": true,
   "tv_apps": [
     "ChatGPT",

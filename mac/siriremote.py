@@ -177,6 +177,59 @@ MODIFIERS = {
 MOD_FLAGS = {"cmd": 0x100000, "command": 0x100000, "opt": 0x80000, "option": 0x80000,
              "ctrl": 0x40000, "control": 0x40000, "shift": 0x20000}
 
+# 组合键里修饰键本身的 keyCode（发按下/抬起事件用）
+MOD_KEYCODES = {"cmd": 55, "command": 55, "opt": 58, "option": 58, "ctrl": 59, "control": 59,
+                "shift": 56, "fn": 63}
+
+
+def parse_combo(spec):
+    """解析 "ctrl-shift-space" → (mods, keycode, flags)。"""
+    parts = spec.split("-")
+    key = parts[-1]
+    code = CODES.get(key)
+    if code is None:
+        raise ValueError("未知键名 %r（组合键写法如 ctrl-shift-space）" % key)
+    mods = parts[:-1]
+    flags = 0
+    for m in mods:
+        if m not in MOD_FLAGS:
+            raise ValueError("未知修饰键 %r" % m)
+        flags |= MOD_FLAGS[m]
+    return mods, code, flags
+
+
+def post_combo_down(spec):
+    """按住组合键（修饰键 + 主键都不松开），给「按住某快捷键说话」的全局热键用。"""
+    from Quartz import CGEventCreateKeyboardEvent, CGEventPost, CGEventSetFlags, kCGHIDEventTap
+    mods, code, flags = parse_combo(spec)
+    f = 0
+    for m in mods:
+        f |= MOD_FLAGS[m]
+        ev = CGEventCreateKeyboardEvent(None, MOD_KEYCODES[m], True)
+        CGEventSetFlags(ev, f)
+        CGEventPost(kCGHIDEventTap, ev)
+        time.sleep(0.004)
+    ev = CGEventCreateKeyboardEvent(None, code, True)
+    CGEventSetFlags(ev, flags)
+    CGEventPost(kCGHIDEventTap, ev)
+
+
+def post_combo_up(spec):
+    """松开 post_combo_down 按住的组合键：先松主键，再逐个松修饰键。"""
+    from Quartz import CGEventCreateKeyboardEvent, CGEventPost, CGEventSetFlags, kCGHIDEventTap
+    mods, code, flags = parse_combo(spec)
+    ev = CGEventCreateKeyboardEvent(None, code, False)
+    CGEventSetFlags(ev, flags)
+    CGEventPost(kCGHIDEventTap, ev)
+    time.sleep(0.004)
+    f = flags
+    for m in reversed(mods):
+        f &= ~MOD_FLAGS[m]
+        ev = CGEventCreateKeyboardEvent(None, MOD_KEYCODES[m], False)
+        CGEventSetFlags(ev, f)
+        CGEventPost(kCGHIDEventTap, ev)
+        time.sleep(0.004)
+
 
 def post_modifier(name, down):
     """按下/松开一个修饰键（长按语音输入用）。"""
@@ -332,7 +385,19 @@ class Keys:
             # 音频由遥控器麦克风经 BlackHole 提供（hci_voice），
             # HID 的 siri 位照常按住 Option —— 同步触发 App 的「按住 ⌥ 语音输入文字」（识别的是遥控器麦的声音）
             act = "hold-option"
-        if act.startswith("hold-"):
+        if act.startswith("hold-combo:"):
+            # 按住一个组合键（如 hold-combo:control-shift-space）—— 适配 Freefall 等自定义
+            # 「按住某快捷键说话」的全局热键；松开时再抬起。
+            spec = act[len("hold-combo:"):]
+            try:
+                if not self.dry:
+                    post_combo_down(spec)
+            except ValueError as e:
+                print(str(e), file=sys.stderr)
+                return
+            self._siri_held = act
+            via = act
+        elif act.startswith("hold-"):
             mod = act[5:]
             if mod not in MODIFIERS:
                 print("未知修饰键 %r（hold-option / hold-control / hold-fn）" % mod, file=sys.stderr)
@@ -368,7 +433,14 @@ class Keys:
     def siri_up(self):
         if self._siri_held:
             if not self.dry:
-                post_modifier(self._siri_held, False)
+                held = self._siri_held
+                if held.startswith("hold-combo:"):
+                    try:
+                        post_combo_up(held[len("hold-combo:"):])
+                    except ValueError:
+                        pass
+                else:
+                    post_modifier(held, False)
             self._siri_held = None
 
     def release(self, name):
